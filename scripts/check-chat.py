@@ -36,6 +36,13 @@ class Model(BaseHTTPRequestHandler):
             self.server.followed_redirect = True
             return self.send_json({})
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/v1/responses":
+            assert self.headers["Authorization"] == "Bearer local-fixture"
+            assert request["store"] is False and request["model"] == "gpt-6.3-astra"
+            assert request["text"]["format"]["schema"]["properties"]["move"]["enum"] == json.loads(request["input"])["legal"]
+            return self.send_json({"status": "completed", "output": [
+                {"type": "reasoning"}, {"type": "message", "content": [{"type": "output_text", "text": '{"move":"pass"}'}]}
+            ]})
         if self.path == "/private/v1/chat/completions":
             assert self.headers.get("Authorization") == "Bearer local-fixture"
             assert "response_format" not in request
@@ -80,6 +87,13 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server, tempfile.TemporaryD
         assert env["YI_CHAT_KEY"] not in report and root not in report
         games = json.loads(report)["games"]
         assert len(games) == 2 and all(game["result"]["reason"] == "passes" for game in games)
+
+        output = Path(directory, "responses")
+        subprocess.run(["go", "run", "./cmd/arena", "run", "-config", "examples/byok.json", "-out", str(output)],
+                       env=dict(env, YI_CHAT_BASE_URL=root + "/v1/responses/", YI_CHAT_MODEL="gpt-6.3-astra"),
+                       check=True, timeout=60)
+        games = json.loads((output / "report.json").read_text())["games"]
+        assert len(games) == 2 and all(g["result"]["reason"] == "passes" for g in games)
 
         # A redirect cannot forward the configured credential, including to another URL on this host.
         server.followed_redirect = False

@@ -150,3 +150,24 @@ test("disconnecting terminates the running JSONL process and keeps its bridge to
   }
   assert.fail("canceled child is still running");
 });
+
+test("Responses seats constrain moves and reject partial, refused or illegal replies", async t => {
+  let status = "completed", part = {type:"output_text", text:'{"move":"C3"}'};
+  const base = await fixture(t, (req,res,body) => {
+    assert.equal(req.url,"/v1/responses");
+    assert.equal(body.store,false);
+    assert.equal(body.reasoning.effort,"low");
+    assert.deepEqual(body.text.format.schema.properties.move.enum, turn.legal);
+    assert.deepEqual(JSON.parse(body.input).legal, turn.legal);
+    res.end(JSON.stringify({status, output:[{type:"reasoning"},{type:"message",content:[part]}]}));
+  });
+  const seat = createPlayer({kind:"chat",baseURL:base+"/v1/responses/",model:"gpt-6.3-astra"},"black");
+  assert.equal(await seat.choose(turn),"C3");
+  status = "incomplete";
+  await assert.rejects(seat.choose(turn),/未完成/);
+  status = "completed";
+  part = {type:"refusal"};
+  await assert.rejects(seat.choose(turn),/拒绝/);
+  part = {type:"output_text", text:'{"move":"Z9"}'};
+  await assert.rejects(seat.choose(turn),/合法/);
+});

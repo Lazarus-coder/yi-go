@@ -14,7 +14,10 @@ function endpointURL(value, chat) {
   if (url.username || url.password || /[?#]/.test(url.href)) {
     throw new PlayerError("服务地址不能包含登录信息、查询参数或片段。请在密钥栏填写凭据。");
   }
-  if (chat) url.pathname = url.pathname.replace(/\/+$/, "") + "/chat/completions";
+  if (chat) {
+    const path = url.pathname.replace(/\/+$/, "");
+    url.pathname = path.endsWith("/responses") ? path : path + "/chat/completions";
+  }
   return url;
 }
 
@@ -35,6 +38,15 @@ async function readJSON(response) {
   } finally { reader.releaseLock(); }
   try { return JSON.parse(text + decoder.decode()); }
   catch { throw new PlayerError("服务返回的内容不是有效 JSON。"); }
+}
+
+function responseMove(response) {
+  const parts = response?.output?.filter(item => item.type === "message").flatMap(item => item.content);
+  if (response?.status !== "completed" || parts?.length !== 1 || parts[0]?.type !== "output_text") {
+    throw new PlayerError("模型未完成落子，或拒绝了本次请求。");
+  }
+  try { return JSON.parse(parts[0].text)?.move; }
+  catch { throw new PlayerError("模型没有返回有效的落子 JSON。"); }
 }
 
 function modelMove(response) {
@@ -59,6 +71,7 @@ export function createPlayer({kind, baseURL, model, key = ""}, color) {
   const chat = kind === "chat";
   if ((!chat && kind !== "agent") || !["black","white"].includes(color)) throw new PlayerError("请选择有效的席位类型与颜色。");
   const url = endpointURL(baseURL, chat);
+  const responses = chat && url.pathname.endsWith("/responses");
   if (chat && (typeof model !== "string" || !model.trim())) throw new PlayerError("请填写服务提供的模型名称。");
   if (typeof key !== "string" || /[^\x21-\x7e]/.test(key)) throw new PlayerError("密钥含有无效字符。");
   const headers = {"Content-Type":"application/json"};
@@ -70,7 +83,14 @@ export function createPlayer({kind, baseURL, model, key = ""}, color) {
     const limit = Math.max(1, Math.min(120000, Math.floor(Number(turn.timeLimitMS) || 30000)));
     const {size, komi, ascii, history, legal, captures, rules, remainingMoves} = turn;
     const observation = {color, size, komi, ascii, history, legal, captures, rules, remainingMoves};
-    const request = chat ? {
+    const request = responses ? {
+      model:model.trim(), store:false, max_output_tokens:2048,
+      instructions:prompt, input:JSON.stringify(observation),
+      text:{format:{type:"json_schema", name:"go_move", strict:true, schema:{
+        type:"object", properties:{move:{type:"string", enum:legal}}, required:["move"], additionalProperties:false,
+      }}},
+      ...(model.trim() === "gpt-6.3-astra" ? {reasoning:{effort:"low"}} : {}),
+    } : chat ? {
       model: model.trim(),
       [url.hostname === "api.openai.com" ? "max_completion_tokens" : "max_tokens"]: 256,
       messages: [{role:"system", content:prompt}, {role:"user", content:JSON.stringify(observation)}],
@@ -92,7 +112,7 @@ export function createPlayer({kind, baseURL, model, key = ""}, color) {
       if (!chat && (reply?.type !== "move" || reply.id !== turn.id || reply.revision !== turn.revision || Object.keys(reply).length !== 4)) {
         throw new PlayerError("Agent 的回复与当前请求编号或手数不符。");
       }
-      const move = chat ? modelMove(reply) : reply.move;
+      const move = responses ? responseMove(reply) : chat ? modelMove(reply) : reply.move;
       const canonical = typeof move === "string" && legal.find(item => item.toLowerCase() === move.trim().toLowerCase());
       if (!canonical) throw new PlayerError("此席位没有返回本手的合法坐标、pass 或 resign。");
       return canonical;

@@ -169,7 +169,7 @@ function setupPage() {
       seat.querySelector(".cpu-style").disabled = external || !!paused();
       seat.querySelector(".external-fields").hidden = !external;
       seat.querySelector(".model-field").hidden = !chat;
-      seat.querySelector(".url-label").textContent = chat ? "Chat Completions 基址" : "Agent 接口地址";
+      seat.querySelector(".url-label").textContent = chat ? "Chat Completions 基址或完整 /responses 地址" : "Agent 接口地址";
       seat.querySelector(".key-label").textContent = chat ? "API 密钥" : "Bearer 令牌";
       url.placeholder = chat ? "https://api.example.com/v1" : "https://agent.example.org/turn";
       url.disabled = key.disabled = !external;

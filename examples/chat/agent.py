@@ -43,6 +43,7 @@ def main():
             parser.error("a keyed endpoint needs HTTPS or loopback HTTP")
         headers["Authorization"] = "Bearer " + token
     client = build_opener(NoRedirect())
+    responses = url.path.rstrip("/").endswith("/responses")
 
     def api(path, body=None, timeout=5):
         data = None if body is None else json.dumps(body).encode()
@@ -59,7 +60,7 @@ def main():
         if event["type"] == "hello":
             if event["protocol"] != "yi-agent-v1":
                 raise ValueError("unsupported protocol")
-            if not args.plain and args.model not in {m["id"] for m in api("/models")["data"]}:
+            if not responses and not args.plain and args.model not in {m["id"] for m in api("/models")["data"]}:
                 raise ValueError("model ID is unavailable on the configured endpoint")
             reply = {"type": "ready", "protocol": event["protocol"], "id": event["id"]}
         elif event["type"] == "turn":
@@ -67,26 +68,40 @@ def main():
                 "color", "size", "komi", "ascii", "history", "legal", "captures", "rules",
                 "remainingMoves"
             )}
+            position = json.dumps(observation, separators=(",", ":"))
             payload = {"model": args.model, "messages": [
                 {"role": "system", "content": PROMPT},
-                {"role": "user", "content": json.dumps(observation, separators=(",", ":"))},
+                {"role": "user", "content": position},
             ]}
-            if args.plain:
+            schema = {
+                "type": "object",
+                "properties": {"move": {"type": "string", "enum": event["legal"]}},
+                "required": ["move"], "additionalProperties": False,
+            }
+            shape = {"name": "go_move", "strict": True, "schema": schema}
+            if responses:
+                payload = {
+                    "model": args.model, "instructions": PROMPT, "store": False,
+                    "input": position, "max_output_tokens": 2048,
+                    "text": {"format": {"type": "json_schema", **shape}},
+                }
+                if args.model == "gpt-6.3-astra":
+                    payload["reasoning"] = {"effort": "low"}
+            elif args.plain:
                 cap = "max_completion_tokens" if url.hostname == "api.openai.com" else "max_tokens"
                 payload[cap] = 256
             else:
-                schema = {
-                    "type": "object",
-                    "properties": {"move": {"type": "string", "enum": event["legal"]}},
-                    "required": ["move"], "additionalProperties": False,
-                }
                 payload.update(temperature=0, max_tokens=32)
-                payload["response_format"] = {"type": "json_schema", "json_schema": {
-                    "name": "go_move", "strict": True, "schema": schema,
-                }}
-            result = api("/chat/completions", payload, timeout=event["timeLimitMS"] / 1000)
-            content = result["choices"][0]["message"]["content"].strip()
-            move = content if args.plain and content in event["legal"] else json.loads(content)["move"]
+                payload["response_format"] = {"type": "json_schema", "json_schema": shape}
+            result = api("" if responses else "/chat/completions", payload, timeout=event["timeLimitMS"] / 1000)
+            if responses:
+                parts = [part for item in result["output"] if item["type"] == "message" for part in item["content"]]
+                if result["status"] != "completed" or len(parts) != 1 or parts[0]["type"] != "output_text":
+                    raise ValueError("model did not complete the move")
+                move = json.loads(parts[0]["text"])["move"]
+            else:
+                content = result["choices"][0]["message"]["content"].strip()
+                move = content if args.plain and content in event["legal"] else json.loads(content)["move"]
             if move not in event["legal"]:
                 raise ValueError("model returned an illegal move")
             reply = {"type": "move", "id": event["id"], "revision": event["revision"], "move": move}
