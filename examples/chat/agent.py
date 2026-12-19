@@ -95,8 +95,13 @@ def main():
                 payload["response_format"] = {"type": "json_schema", "json_schema": shape}
             result = api("" if responses else "/chat/completions", payload, timeout=event["timeLimitMS"] / 1000)
             if responses:
-                parts = [part for item in result["output"] if item["type"] == "message" for part in item["content"]]
-                if result["status"] != "completed" or len(parts) != 1 or parts[0]["type"] != "output_text":
+                messages = [item for item in result["output"]
+                            if item["type"] == "message" and item.get("phase") in (None, "final_answer")]
+                if (result["status"] != "completed" or len(messages) != 1
+                        or messages[0].get("status", "completed") != "completed"):
+                    raise ValueError("model did not complete the move")
+                parts = messages[0]["content"]
+                if len(parts) != 1 or parts[0]["type"] != "output_text":
                     raise ValueError("model did not complete the move")
                 move = json.loads(parts[0]["text"])["move"]
             else:

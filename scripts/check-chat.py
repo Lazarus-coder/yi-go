@@ -40,9 +40,8 @@ class Model(BaseHTTPRequestHandler):
             assert self.headers["Authorization"] == "Bearer local-fixture"
             assert request["store"] is False and request["model"] == "gpt-6.3-astra"
             assert request["text"]["format"]["schema"]["properties"]["move"]["enum"] == json.loads(request["input"])["legal"]
-            return self.send_json({"status": "completed", "output": [
-                {"type": "reasoning"}, {"type": "message", "content": [{"type": "output_text", "text": '{"move":"pass"}'}]}
-            ]})
+            assert request["reasoning"] == {"effort": "low"}
+            return self.send_json(self.server.responses_reply)
         if self.path == "/private/v1/chat/completions":
             assert self.headers.get("Authorization") == "Bearer local-fixture"
             assert "response_format" not in request
@@ -88,6 +87,9 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server, tempfile.TemporaryD
         games = json.loads(report)["games"]
         assert len(games) == 2 and all(game["result"]["reason"] == "passes" for game in games)
 
+        commentary = {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": '{"move":"pass"}'}]}
+        final = dict(commentary, phase="final_answer", status="completed")
+        server.responses_reply = {"status": "completed", "output": [{"type": "reasoning"}, commentary, final]}
         output = Path(directory, "responses")
         subprocess.run(["go", "run", "./cmd/arena", "run", "-config", "examples/byok.json", "-out", str(output)],
                        env=dict(env, YI_CHAT_BASE_URL=root + "/v1/responses/", YI_CHAT_MODEL="gpt-6.3-astra"),
@@ -95,10 +97,18 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server, tempfile.TemporaryD
         games = json.loads((output / "report.json").read_text())["games"]
         assert len(games) == 2 and all(g["result"]["reason"] == "passes" for g in games)
 
+        event = dict(type="turn", id="g:1", revision=0, color="black", size=9, komi=6.5, ascii=".", history=[],
+                     legal=["pass"], captures={}, rules={}, remainingMoves=2, timeLimitMS=1000)
+        for status, message in [("completed", commentary), ("completed", dict(final, status="incomplete")),
+                                ("incomplete", final), ("completed", dict(final, content=[{"type": "refusal"}]))]:
+            server.responses_reply = {"status": status, "output": [message]}
+            run = subprocess.run(["python3", "examples/chat/agent.py", "--token-env", "YI_CHAT_KEY"],
+                                 input=json.dumps(event) + "\n", capture_output=True, text=True, timeout=5,
+                                 env=dict(env, YI_CHAT_BASE_URL=root + "/v1/responses", YI_CHAT_MODEL="gpt-6.3-astra"))
+            assert run.returncode != 0 and not run.stdout and "did not complete" in run.stderr
+
         # A redirect cannot forward the configured credential, including to another URL on this host.
         server.followed_redirect = False
-        event = dict(type="turn", color="black", size=9, komi=6.5, ascii=".", history=[],
-                     legal=["pass"], captures={}, rules={}, remainingMoves=2, timeLimitMS=1000)
         run = subprocess.run(["python3", "examples/chat/agent.py", "--plain", "--token-env", "YI_CHAT_KEY"],
                              input=json.dumps(event) + "\n", capture_output=True, text=True, timeout=5,
                              env=dict(env, YI_CHAT_BASE_URL=root + "/redirect"))

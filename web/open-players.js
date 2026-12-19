@@ -41,8 +41,11 @@ async function readJSON(response) {
 }
 
 function responseMove(response) {
-  const parts = response?.output?.filter(item => item.type === "message").flatMap(item => item.content);
-  if (response?.status !== "completed" || parts?.length !== 1 || parts[0]?.type !== "output_text") {
+  const messages = response?.output?.filter(item => item.type === "message" && (item.phase == null || item.phase === "final_answer"));
+  const message = messages?.[0];
+  const parts = message?.content;
+  if (response?.status !== "completed" || messages?.length !== 1 || (message.status ?? "completed") !== "completed" ||
+      parts?.length !== 1 || parts[0]?.type !== "output_text") {
     throw new PlayerError("模型未完成落子，或拒绝了本次请求。");
   }
   try { return JSON.parse(parts[0].text)?.move; }
