@@ -70,15 +70,26 @@ func Run(ctx context.Context, config Config, onGame func(GameRecord) error) (*Re
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", pair.id, err)
 		}
+		// Cancellation may arrive while the final players are being cleaned up.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if onGame != nil {
 			if err := onGame(record); err != nil {
 				return nil, err
 			}
 		}
+		// A completed callback is not undone, but a canceled run has no report.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		report.Games = append(report.Games, record)
 	}
 	report.GeneratedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	report.Standings = standings(report.Players, report.Games)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return report, nil
 }
 
