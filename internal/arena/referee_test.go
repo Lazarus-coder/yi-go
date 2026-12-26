@@ -57,6 +57,87 @@ func TestRefereePairedScheduleCapAndReplay(t *testing.T) {
 	}
 }
 
+func TestRunCancellationAtFinalGameBoundary(t *testing.T) {
+	config := refereeConfig()
+	config.MaxMoves = 2
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	completed := 0
+	report, err := Run(ctx, config, func(record GameRecord) error {
+		completed++
+		if completed == 2 {
+			cancel()
+		}
+		return nil
+	})
+	if completed != 2 {
+		t.Fatalf("got %d completed callbacks, want 2", completed)
+	}
+	if !errors.Is(err, context.Canceled) || report != nil {
+		t.Fatalf("cancellation at final callback: report present=%t, err=%v", report != nil, err)
+	}
+}
+
+func TestRunCallbackBoundaries(t *testing.T) {
+	callbackErr := errors.New("record callback failed")
+	for _, tc := range []struct {
+		name      string
+		cancelAt  int
+		failAt    int
+		wantCalls int
+		wantErr   error
+	}{
+		{name: "pre-canceled", cancelAt: 0, wantErr: context.Canceled},
+		{name: "first callback", cancelAt: 1, wantCalls: 1, wantErr: context.Canceled},
+		{name: "callback error", cancelAt: 2, failAt: 2, wantCalls: 2, wantErr: callbackErr},
+		{name: "completed", cancelAt: -1, wantCalls: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := refereeConfig()
+			config.MaxMoves = 2
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancelAt == 0 {
+				cancel()
+			}
+			var finalized []GameRecord
+			report, err := Run(ctx, config, func(record GameRecord) error {
+				if record.SHA256 == "" || record.SHA256 != recordHash(record) {
+					t.Fatal("callback received an unfinalized game record")
+				}
+				finalized = append(finalized, record)
+				if len(finalized) == tc.cancelAt {
+					cancel()
+				}
+				if len(finalized) == tc.failAt {
+					return callbackErr
+				}
+				return nil
+			})
+			if len(finalized) != tc.wantCalls {
+				t.Fatalf("got %d callbacks, want %d", len(finalized), tc.wantCalls)
+			}
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) || report != nil {
+					t.Fatalf("report present=%t, err=%v, want %v", report != nil, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || report == nil {
+				t.Fatalf("completed run: report present=%t, err=%v", report != nil, err)
+			}
+			if len(report.Games) != len(finalized) || Verify(report, &config) != nil {
+				t.Fatal("completed report does not verify")
+			}
+			for i, record := range finalized {
+				if report.Games[i].SHA256 != record.SHA256 {
+					t.Fatal("completed callback record changed in final report")
+				}
+			}
+		})
+	}
+}
+
 func TestRefereeRejectsConfigurationBeforePlaying(t *testing.T) {
 	for name, change := range map[string]func(*Config){
 		"komi":             func(c *Config) { c.Komi = 7.5 },
